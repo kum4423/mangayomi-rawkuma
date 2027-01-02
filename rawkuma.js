@@ -8,7 +8,7 @@ const mangayomiSources = [{
     "itemType": 0,
     "isManga": true,
     "isNsfw": true,
-    "version": "3.3.0",
+    "version": "3.5.0",
     "dateFormat": "",
     "dateFormatLocale": ""
 }];
@@ -53,7 +53,7 @@ class DefaultExtension extends MProvider {
 
     // ---- Listing via /api/v1/series ----
     async listSeries(page, params = {}) {
-        const limit = 20;
+        const limit = params.limit || 20;
         const sort = params.orderby || "updated";
         const order = params.order || "desc";
         const url = `${this.source.baseUrl}/api/v1/series?sort=${sort}&order=${order}&page=${page}&limit=${limit}`;
@@ -68,7 +68,16 @@ class DefaultExtension extends MProvider {
     }
 
     async getPopular(page) {
-        return this.listSeries(page, { orderby: "popular", order: "desc" });
+        const limit = 12;
+        const url = `${this.source.baseUrl}/api/v1/series?sort=views&page=${page}&limit=${limit}`;
+        const json = await this.fetchJson(url);
+        const data = json.data || [];
+        const list = data.map(it => ({
+            name: it.title || "",
+            imageUrl: it.coverUrl || "",
+            link: `${this.source.baseUrl}/series/${it.slug}`
+        })).filter(x => x.name && x.link);
+        return { list, hasNextPage: list.length >= limit };
     }
 
     async getLatestUpdates(page) {
@@ -146,8 +155,17 @@ class DefaultExtension extends MProvider {
             };
         }).filter(c => c.name && c.url);
 
+        let coverUrl = series.coverUrl || "";
+        if (!coverUrl) {
+            const res = await this.client.get(mangaUrl, this.getHeaders(mangaUrl));
+            const doc = new Document(res.body);
+            coverUrl = doc.selectFirst("img.wp-post-image")?.getSrc
+                || doc.selectFirst("meta[property='og:image']")?.attr("content")
+                || "";
+        }
+
         return {
-            imageUrl: series.coverUrl || "",
+            imageUrl: coverUrl,
             description: series.synopsis || "",
             author: (series.authors || []).map(a => a.name).join(", "),
             genre: (series.genres || []).map(g => g.name),
@@ -161,14 +179,12 @@ class DefaultExtension extends MProvider {
         const rawUrl = this.absoluteUrl(url).split("?")[0].replace(/\/+$/, "");
         let slug = null, number = null;
 
-        // 1) 新形式: /series/{slug}/chapter/{number}
         const newMatch = rawUrl.match(/\/series\/([^/]+)\/chapter\/([^/]+)$/);
         if (newMatch) {
             slug = newMatch[1];
             number = newMatch[2];
         }
 
-        // 2) 旧形式: /manga/{slug}/chapter-{number}.{id}
         if (!slug || !number) {
             const oldMatch = rawUrl.match(/\/(?:manga|series)\/([^/]+)\/chapter-([0-9.]+?)(?:\.\d+)?$/);
             if (oldMatch) {
@@ -189,7 +205,6 @@ class DefaultExtension extends MProvider {
             }
         }
 
-        // フォールバック: HTMLから img を抽出（src / data-src / data-lazy-src）
         const res = await this.client.get(rawUrl, this.getHeaders(rawUrl));
         const pages = [];
         for (const image of new Document(res.body).select("img")) {
